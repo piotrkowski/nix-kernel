@@ -1,0 +1,49 @@
+name: Kernel
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kernel-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Reserve space for LLVM and kernel objects on the ephemeral runner
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+        with:
+          extra_nix_config: |
+            accept-flake-config = false
+            max-jobs = 1
+            cores = 4
+      - name: Validate the locked flake and generated configuration
+        run: |
+          nix flake check --no-build --no-update-lock-file
+          nix build .#checks.x86_64-linux.policy --no-link --no-update-lock-file -L
+      - name: Build kernel and external camera module
+        run: |
+          nix build .#default .#default.dev .#checks.x86_64-linux.camera --no-link --no-update-lock-file -L
+          nix flake check --no-update-lock-file -L
+      - name: Export tested Nix outputs
+        if: github.event_name != 'pull_request'
+        run: |
+          nix copy --to "file://$PWD/cache" .#default .#default.dev .#checks.x86_64-linux.camera
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name != 'pull_request'
+        with:
+          name: zen5-${{ github.sha }}
+          path: cache/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
